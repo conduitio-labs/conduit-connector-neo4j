@@ -234,4 +234,4 @@ require (
 // in v0.21. conduit-commons v0.14.0 (through iskorotkov/avro) requires ginkgolinter
 // v0.21.2, so go mod tidy cannot load golangci-lint v1 without this. Nothing built
 // here imports ginkgolinter. Remove it when the SDK is bumped past v0.13.
-replace github.com/nunnatsa/ginkgolinter => github.com/nunnatsa/ginkgolinter v0.19.1 //nolint:gomoddirectives // see the comment above
+replace github.com/nunnatsa/ginkgolinter => github.com/nunnatsa/ginkgolinter v0.19.1

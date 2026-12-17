@@ -52,6 +52,10 @@ linters:
     - whitespace
     - wrapcheck
   settings:
+    gomoddirectives:
+      # See the comment above the replace in go.mod.
+      replace-allow-list:
+        - github.com/nunnatsa/ginkgolinter
     gocyclo:
       min-complexity: 20
     goheader:
