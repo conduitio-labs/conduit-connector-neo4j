@@ -64,7 +64,7 @@ func TestSource_Configure(t *testing.T) {
 				ConfigBatchSize:        "one",
 				ConfigSnapshot:         "true",
 			},
-			expectedError: `parse config: config invalid: error validating "batchSize": "one" ` +
+			expectedError: `parse config: config invalid: error validating "batchSize": ` +
 				`value is not an integer: invalid parameter type`,
 		},
 		{
@@ -77,7 +77,7 @@ func TestSource_Configure(t *testing.T) {
 				ConfigBatchSize:        "1000",
 				ConfigSnapshot:         "yes",
 			},
-			expectedError: `parse config: config invalid: error validating "snapshot": "yes" ` +
+			expectedError: `parse config: config invalid: error validating "snapshot": ` +
 				`value is not a boolean: invalid parameter type`,
 		},
 	}
