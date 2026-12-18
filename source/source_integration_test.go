@@ -15,14 +15,18 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/brianvoe/gofakeit"
 	"github.com/conduitio-labs/conduit-connector-neo4j/config"
+	"github.com/conduitio-labs/conduit-connector-neo4j/source/iterator"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/matryer/is"
@@ -53,7 +57,7 @@ func TestSource_Read_successSnapshotNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -81,7 +85,7 @@ func TestSource_Read_successResumeSnapshotNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -125,7 +129,7 @@ func TestSource_Read_successSnapshotPollingNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -158,12 +162,12 @@ func TestSource_Read_successSnapshotPollingNode(t *testing.T) {
 }
 
 // prepareConfig prepares a config with the required fields.
-func prepareConfig(t *testing.T, entityType config.EntityType) map[string]string {
+func prepareConfig(t *testing.T) map[string]string {
 	t.Helper()
 
 	return map[string]string{
 		ConfigUri:              testURI,
-		ConfigEntityType:       string(entityType),
+		ConfigEntityType:       string(config.EntityTypeNode),
 		ConfigEntityLabels:     fmt.Sprintf("%s_%d", testLabelPrefix, time.Now().UnixNano()),
 		ConfigDatabase:         testDatabase,
 		ConfigAuthUsername:     testUsername,
@@ -215,4 +219,107 @@ func createTestElement(ctx context.Context, t *testing.T, id float64, cfg map[st
 	is.NoErr(session.Close(ctx))
 
 	return output
+}
+
+// TestSource_Read_resumeAboveTwoToThe53 resumes a snapshot after every record,
+// with ordering values above 2^53 that sit next to each other. The position used
+// to be read back into a float64, which rounds such a value: a row was skipped
+// when the rounded value came out above the last processed one (...995 became
+// ...996, and the row ...996 was never read), and a row was repeated when it
+// came out below (...993 became ...992, and ...993 was read again).
+func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
+	is := is.New(t)
+
+	sourceConfig := prepareConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ids := []int64{
+		9007199254740993, 9007199254740995, 9007199254740996,
+		9007199254740997, 9007199254740999, 9007199254741001,
+	}
+
+	driver, err := neo4j.NewDriverWithContext(sourceConfig[ConfigUri], testAuthToken)
+	is.NoErr(err)
+	t.Cleanup(func() { is.NoErr(driver.Close(context.Background())) })
+	for _, id := range ids {
+		_, err := neo4j.ExecuteQuery(ctx, driver,
+			fmt.Sprintf("CREATE (:%s {id: $id, name: $name})", sourceConfig[ConfigEntityLabels]),
+			map[string]any{"id": id, "name": gofakeit.Name()}, neo4j.EagerResultTransformer,
+			neo4j.ExecuteQueryWithDatabase(sourceConfig[ConfigDatabase]))
+		is.NoErr(err)
+	}
+
+	var (
+		got      []int64
+		position opencdc.Position
+	)
+	for {
+		source := NewSource()
+		is.NoErr(source.Configure(ctx, sourceConfig))
+		is.NoErr(source.Open(ctx, position))
+
+		record, err := source.Read(ctx)
+		if errors.Is(err, sdk.ErrBackoffRetry) {
+			is.NoErr(source.Teardown(ctx))
+
+			break
+		}
+		is.NoErr(err)
+
+		var payload map[string]any
+		dec := json.NewDecoder(bytes.NewReader(record.Payload.After.Bytes()))
+		dec.UseNumber()
+		is.NoErr(dec.Decode(&payload))
+		number, ok := payload["id"].(json.Number)
+		is.True(ok)
+		id, err := number.Int64()
+		is.NoErr(err)
+
+		got = append(got, id)
+		position = record.Position
+		is.NoErr(source.Teardown(ctx))
+		is.True(len(got) <= len(ids)+2) // a repeated row would loop here
+	}
+
+	is.Equal(got, ids) // every row once, in order
+}
+
+// TestSource_Open_refusesPositionWithLostPrecision: a position written by v0.1.1
+// or earlier (no version) with an integer of 2^53 or more may hold a value that a
+// resume rounded and wrote back, so Open refuses it and names the remedy. A
+// version-less position below 2^53 is exact: it is accepted, and the positions
+// written from it carry the version.
+func TestSource_Open_refusesPositionWithLostPrecision(t *testing.T) {
+	is := is.New(t)
+
+	sourceConfig := prepareConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	createTestElement(ctx, t, 1, sourceConfig)
+	createTestElement(ctx, t, 2, sourceConfig)
+
+	for _, position := range []string{
+		`{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":2}`, // the last value above 2^53
+		`{"mode":"snapshot","lastProcessedValue":1,"maxElement":9007199254740999}`, // the bound above 2^53
+		`{"mode":"snapshot","lastProcessedValue":9007199254740992,"maxElement":2}`, // exactly 2^53
+	} {
+		source := NewSource()
+		is.NoErr(source.Configure(ctx, sourceConfig))
+
+		err := source.Open(ctx, opencdc.Position(position))
+		is.True(errors.Is(err, iterator.ErrPositionPrecisionLost)) // each position in the table
+		is.True(strings.Contains(err.Error(), "reset the position"))
+		is.NoErr(source.Teardown(ctx))
+	}
+
+	// Below 2^53: accepted, resumed after the last processed row, and written again with the version.
+	source := NewSource()
+	is.NoErr(source.Configure(ctx, sourceConfig))
+	is.NoErr(source.Open(ctx, opencdc.Position(`{"mode":"snapshot","lastProcessedValue":1,"maxElement":2}`)))
+	record, err := source.Read(ctx)
+	is.NoErr(err)
+	is.True(strings.Contains(string(record.Position), `"version":1`))
+	is.NoErr(source.Teardown(ctx))
 }
