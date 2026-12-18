@@ -286,9 +286,9 @@ func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
 }
 
 // TestSource_Open_refusesPositionWithLostPrecision: a position written by v0.1.1
-// or earlier (no version) with an integer above 2^53 may hold a value that a
+// or earlier (no version) with an integer of 2^53 or more may hold a value that a
 // resume rounded and wrote back, so Open refuses it and names the remedy. A
-// version-less position within 2^53 is exact: it is accepted, and the positions
+// version-less position below 2^53 is exact: it is accepted, and the positions
 // written from it carry the version.
 func TestSource_Open_refusesPositionWithLostPrecision(t *testing.T) {
 	is := is.New(t)
@@ -303,6 +303,7 @@ func TestSource_Open_refusesPositionWithLostPrecision(t *testing.T) {
 	for _, position := range []string{
 		`{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":2}`, // the last value above 2^53
 		`{"mode":"snapshot","lastProcessedValue":1,"maxElement":9007199254740999}`, // the bound above 2^53
+		`{"mode":"snapshot","lastProcessedValue":9007199254740992,"maxElement":2}`, // exactly 2^53
 	} {
 		source := NewSource()
 		is.NoErr(source.Configure(ctx, sourceConfig))
@@ -313,7 +314,7 @@ func TestSource_Open_refusesPositionWithLostPrecision(t *testing.T) {
 		is.NoErr(source.Teardown(ctx))
 	}
 
-	// Within 2^53: accepted, resumed after the last processed row, and written again with the version.
+	// Below 2^53: accepted, resumed after the last processed row, and written again with the version.
 	source := NewSource()
 	is.NoErr(source.Configure(ctx, sourceConfig))
 	is.NoErr(source.Open(ctx, opencdc.Position(`{"mode":"snapshot","lastProcessedValue":1,"maxElement":2}`)))

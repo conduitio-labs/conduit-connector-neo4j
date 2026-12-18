@@ -38,12 +38,12 @@ const (
 // without a version was written by v0.1.1 or earlier.
 const CurrentPositionVersion = 1
 
-// maxExactInteger is the largest magnitude below which every integer is a
-// float64 exactly (2^53).
+// maxExactInteger is 2^53. An unversioned position is only trusted below it:
+// 2^53 itself is what v0.1.1 rounded 2^53+1 down to.
 const maxExactInteger = 1 << 53
 
 // ErrPositionPrecisionLost is returned for a position written before positions
-// had a version whose integer ordering value is above 2^53 in magnitude.
+// had a version whose integer ordering value is of 2^53 or more in magnitude.
 var ErrPositionPrecisionLost = errors.New("neo4j.source.position_precision_lost")
 
 // Position is an iterator position.
@@ -73,7 +73,7 @@ type Position struct {
 // 2^53 in it may already be rounded: the snapshot bound (maxElement) was read
 // into a float64 on every resume and written back into the following positions.
 // Such a position is refused with ErrPositionPrecisionLost. A version-less
-// position whose integers are all within 2^53 is exact and accepted; the
+// position whose integers are all below 2^53 in magnitude is exact and accepted; the
 // positions written from then on carry the version.
 func (p *Position) UnmarshalJSON(data []byte) error {
 	var raw struct {
@@ -103,7 +103,7 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 	if raw.Version == 0 {
 		for name, v := range map[string]any{"lastProcessedValue": raw.LastProcessedValue, "maxElement": raw.MaxElement} {
 			if n, ok := v.(json.Number); ok && integerAboveExactRange(n) {
-				return fmt.Errorf("%w: the saved position holds an integer %s above 2^53 that an earlier version "+
+				return fmt.Errorf("%w: the saved position holds an integer %s of 2^53 or more that an earlier version "+
 					"may have rounded, so it cannot be resumed from. Fix: reset the position of the pipeline and "+
 					"take the snapshot again (rows that an earlier version skipped are delivered then)",
 					ErrPositionPrecisionLost, name)
@@ -120,7 +120,7 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 }
 
 // integerAboveExactRange reports whether n is an integer literal of magnitude
-// above 2^53, including one beyond int64.
+// 2^53 or more, including one beyond int64.
 func integerAboveExactRange(n json.Number) bool {
 	if strings.ContainsAny(n.String(), ".eE") {
 		return false
@@ -131,7 +131,7 @@ func integerAboveExactRange(n json.Number) bool {
 		return true
 	}
 
-	return i > maxExactInteger || i < -maxExactInteger
+	return i >= maxExactInteger || i <= -maxExactInteger
 }
 
 // exactNumber turns a [json.Number] into an int64 if it is an integer literal

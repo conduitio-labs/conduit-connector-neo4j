@@ -57,10 +57,11 @@ func TestParsePosition_KeepsExactIntegers(t *testing.T) {
 }
 
 // TestParsePosition_PositionOfV011: positions as v0.1.1 wrote them have no version.
-// One whose integers are within 2^53 is exact and accepted. One with an integer
-// above 2^53 cannot be trusted: v0.1.1 read the snapshot bound into a float64 on
-// every resume and wrote it back, so the literal may be a rounded one, and it is
-// refused (an upgrade that kept reading it would keep skipping rows).
+// One whose integers are below 2^53 in magnitude is exact and accepted. One with
+// an integer of 2^53 or more cannot be trusted (v0.1.1 rounds 2^53+1 down to
+// 2^53): v0.1.1 read the snapshot bound into a float64 on every resume and wrote
+// it back, so the literal may be a rounded one, and it is refused (an upgrade
+// that kept reading it would keep skipping rows).
 func TestParsePosition_PositionOfV011(t *testing.T) {
 	t.Parallel()
 
@@ -77,11 +78,11 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 			wantMode: ModeSnapshot, wantLast: int64(42), wantMaxValue: int64(100),
 		},
 		{
-			name:         "exactly 2^53 is exact",
-			position:     `{"mode":"snapshot","lastProcessedValue":9007199254740992,"maxElement":-9007199254740992}`,
+			name:         "the largest exact integers, 2^53-1",
+			position:     `{"mode":"snapshot","lastProcessedValue":9007199254740991,"maxElement":-9007199254740991}`,
 			wantMode:     ModeSnapshot,
-			wantLast:     int64(9007199254740992),
-			wantMaxValue: int64(-9007199254740992),
+			wantLast:     int64(9007199254740991),
+			wantMaxValue: int64(-9007199254740991),
 		},
 		{
 			name:     "a float property",
@@ -131,6 +132,9 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 		return `{"mode":"` + mode + `","lastProcessedValue":` + last + `,"maxElement":` + bound + `}`
 	}
 	refused := map[string]string{
+		"exactly 2^53 (v0.1.1 rounds 2^53+1 to it)": pos("snapshot", "9007199254740992", "100"),
+		"exactly -2^53":                            pos("snapshot", "-9007199254740992", "null"),
+		"the bound exactly 2^53":                   pos("snapshot", "42", "9007199254740992"),
 		"the last value above 2^53":                pos("snapshot", "9007199254740995", "100"),
 		"the bound above 2^53":                     pos("snapshot", "42", "9007199254740999"),
 		"both above 2^53":                          pos("snapshot", "9007199254740995", "9007199254740999"),
