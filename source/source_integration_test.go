@@ -15,8 +15,10 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -215,4 +217,63 @@ func createTestElement(ctx context.Context, t *testing.T, id float64, cfg map[st
 	is.NoErr(session.Close(ctx))
 
 	return output
+}
+
+// TestSource_Read_resumeAboveTwoToThe53 resumes a snapshot after every record,
+// with ordering values above 2^53 that sit next to each other. The position used
+// to be read back into a float64, which rounds such a value: a row was skipped
+// when the rounded value came out above the last processed one (...995 became
+// ...996, and the row ...996 was never read), and a row was repeated when it
+// came out below (...993 became ...992, and ...993 was read again).
+func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
+	is := is.New(t)
+
+	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ids := []int64{9007199254740993, 9007199254740995, 9007199254740996, 9007199254740997, 9007199254740999, 9007199254741001}
+
+	driver, err := neo4j.NewDriverWithContext(sourceConfig[ConfigUri], testAuthToken)
+	is.NoErr(err)
+	t.Cleanup(func() { is.NoErr(driver.Close(context.Background())) })
+	for _, id := range ids {
+		_, err := neo4j.ExecuteQuery(ctx, driver,
+			fmt.Sprintf("CREATE (:%s {id: $id, name: $name})", sourceConfig[ConfigEntityLabels]),
+			map[string]any{"id": id, "name": gofakeit.Name()}, neo4j.EagerResultTransformer,
+			neo4j.ExecuteQueryWithDatabase(sourceConfig[ConfigDatabase]))
+		is.NoErr(err)
+	}
+
+	var (
+		got      []int64
+		position opencdc.Position
+	)
+	for {
+		source := NewSource()
+		is.NoErr(source.Configure(ctx, sourceConfig))
+		is.NoErr(source.Open(ctx, position))
+
+		record, err := source.Read(ctx)
+		if errors.Is(err, sdk.ErrBackoffRetry) {
+			is.NoErr(source.Teardown(ctx))
+
+			break
+		}
+		is.NoErr(err)
+
+		var payload map[string]any
+		dec := json.NewDecoder(bytes.NewReader(record.Payload.After.Bytes()))
+		dec.UseNumber()
+		is.NoErr(dec.Decode(&payload))
+		id, err := payload["id"].(json.Number).Int64()
+		is.NoErr(err)
+
+		got = append(got, id)
+		position = record.Position
+		is.NoErr(source.Teardown(ctx))
+		is.True(len(got) <= len(ids)+2) // a repeated row would loop here
+	}
+
+	is.Equal(got, ids) // every row once, in order
 }
