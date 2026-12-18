@@ -127,8 +127,8 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 		})
 	}
 
-	pos := func(mode, last, max string) string {
-		return `{"mode":"` + mode + `","lastProcessedValue":` + last + `,"maxElement":` + max + `}`
+	pos := func(mode, last, bound string) string {
+		return `{"mode":"` + mode + `","lastProcessedValue":` + last + `,"maxElement":` + bound + `}`
 	}
 	refused := map[string]string{
 		"the last value above 2^53":                pos("snapshot", "9007199254740995", "100"),
