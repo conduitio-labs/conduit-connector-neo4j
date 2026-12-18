@@ -1,6 +1,6 @@
 module github.com/conduitio-labs/conduit-connector-neo4j/tools
 
-go 1.26.11
+go 1.26.12
 
 tool (
 	github.com/conduitio/conduit-commons/paramgen
