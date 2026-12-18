@@ -186,6 +186,9 @@ func TestParsePosition_Versioned(t *testing.T) {
 	is.Equal(got.MaxElement, int64(9007199254740999))
 
 	_, err = ParsePosition([]byte(`{"version":2,"mode":"snapshot","lastProcessedValue":1}`))
-	is.True(err != nil)
+	is.True(errors.Is(err, ErrPositionVersionUnsupported)) // a stable code
 	is.True(!errors.Is(err, ErrPositionPrecisionLost))
+	is.True(strings.Contains(err.Error(), "neo4j.source.position_version_unsupported"))
+	is.True(strings.Contains(err.Error(), "Fix: ")) // and the remedy
+	is.True(strings.Contains(err.Error(), "version 2"))
 }
