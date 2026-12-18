@@ -27,6 +27,8 @@ import (
 // resumes as the same int64. Read back as a float64 it was rounded, and a
 // resumed snapshot skipped or repeated rows.
 func TestParsePosition_KeepsExactIntegers(t *testing.T) {
+	t.Parallel()
+
 	values := []int64{
 		0, 1, -1, 1 << 53, 1<<53 + 1, 1<<53 + 3, -(1<<53 + 1), 1<<62 + 12345,
 		math.MaxInt64, math.MinInt64, 1_700_000_000_123_456_789, // nanoseconds since the epoch
@@ -38,6 +40,7 @@ func TestParsePosition_KeepsExactIntegers(t *testing.T) {
 
 	for _, v := range values {
 		t.Run(strconv.FormatInt(v, 10), func(t *testing.T) {
+			t.Parallel()
 			is := is.New(t)
 
 			raw, err := (&Position{Mode: ModeSnapshot, LastProcessedValue: v, MaxElement: v}).MarshalSDKPosition()
@@ -56,6 +59,8 @@ func TestParsePosition_KeepsExactIntegers(t *testing.T) {
 // so an int64 is in the position with all its digits; they used to be read into a
 // float64.
 func TestParsePosition_PositionOfV011(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name         string
 		position     string
@@ -103,6 +108,7 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			is := is.New(t)
 
 			got, err := ParsePosition([]byte(tc.position))
@@ -114,6 +120,7 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 	}
 
 	t.Run("a position that is not JSON is still an error", func(t *testing.T) {
+		t.Parallel()
 		is := is.New(t)
 
 		_, err := ParsePosition([]byte(`{"mode":`))

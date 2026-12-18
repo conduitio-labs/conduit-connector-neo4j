@@ -82,7 +82,7 @@ func exactNumber(v any) any {
 	}
 
 	// Invariant 2: an integer position value resumes exactly as it was.
-	// guard: neo4j-position-exact-integer tests=^TestParsePosition_KeepsExactIntegers$|^TestParsePosition_PositionOfV011$|^TestSource_Read_resumeAboveTwoToThe53$
+	// guard: neo4j-position-exact-integer tests=^TestParsePosition_|^TestSource_Read_resumeAboveTwoToThe53$
 	if !strings.ContainsAny(n.String(), ".eE") {
 		if i, err := strconv.ParseInt(n.String(), 10, 64); err == nil {
 			return i

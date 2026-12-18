@@ -55,7 +55,7 @@ func TestSource_Read_successSnapshotNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -83,7 +83,7 @@ func TestSource_Read_successResumeSnapshotNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -127,7 +127,7 @@ func TestSource_Read_successSnapshotPollingNode(t *testing.T) {
 	is := is.New(t)
 
 	// prepare a config, configure and open a new source
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 
 	source := NewSource()
 
@@ -160,12 +160,12 @@ func TestSource_Read_successSnapshotPollingNode(t *testing.T) {
 }
 
 // prepareConfig prepares a config with the required fields.
-func prepareConfig(t *testing.T, entityType config.EntityType) map[string]string {
+func prepareConfig(t *testing.T) map[string]string {
 	t.Helper()
 
 	return map[string]string{
 		ConfigUri:              testURI,
-		ConfigEntityType:       string(entityType),
+		ConfigEntityType:       string(config.EntityTypeNode),
 		ConfigEntityLabels:     fmt.Sprintf("%s_%d", testLabelPrefix, time.Now().UnixNano()),
 		ConfigDatabase:         testDatabase,
 		ConfigAuthUsername:     testUsername,
@@ -228,11 +228,14 @@ func createTestElement(ctx context.Context, t *testing.T, id float64, cfg map[st
 func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
 	is := is.New(t)
 
-	sourceConfig := prepareConfig(t, config.EntityTypeNode)
+	sourceConfig := prepareConfig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ids := []int64{9007199254740993, 9007199254740995, 9007199254740996, 9007199254740997, 9007199254740999, 9007199254741001}
+	ids := []int64{
+		9007199254740993, 9007199254740995, 9007199254740996,
+		9007199254740997, 9007199254740999, 9007199254741001,
+	}
 
 	driver, err := neo4j.NewDriverWithContext(sourceConfig[ConfigUri], testAuthToken)
 	is.NoErr(err)
@@ -266,7 +269,9 @@ func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
 		dec := json.NewDecoder(bytes.NewReader(record.Payload.After.Bytes()))
 		dec.UseNumber()
 		is.NoErr(dec.Decode(&payload))
-		id, err := payload["id"].(json.Number).Int64()
+		number, ok := payload["id"].(json.Number)
+		is.True(ok)
+		id, err := number.Int64()
 		is.NoErr(err)
 
 		got = append(got, id)
