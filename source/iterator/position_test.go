@@ -127,14 +127,17 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 		})
 	}
 
+	pos := func(mode, last, max string) string {
+		return `{"mode":"` + mode + `","lastProcessedValue":` + last + `,"maxElement":` + max + `}`
+	}
 	refused := map[string]string{
-		"the last value above 2^53":                `{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":100}`,
-		"the bound above 2^53":                     `{"mode":"snapshot","lastProcessedValue":42,"maxElement":9007199254740999}`,
-		"both above 2^53":                          `{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":9007199254740999}`,
-		"a bound a float64 rounded and wrote back": `{"mode":"snapshot","lastProcessedValue":42,"maxElement":123456789012345680}`,
-		"a negative value above 2^53 in magnitude": `{"mode":"snapshot","lastProcessedValue":-9007199254740993}`,
-		"an integer literal beyond int64":          `{"mode":"snapshot","lastProcessedValue":100000000000000000000}`,
-		"polling from the maximum of the snapshot": `{"mode":"snapshot_polling","lastProcessedValue":1700000000123456789}`,
+		"the last value above 2^53":                pos("snapshot", "9007199254740995", "100"),
+		"the bound above 2^53":                     pos("snapshot", "42", "9007199254740999"),
+		"both above 2^53":                          pos("snapshot", "9007199254740995", "9007199254740999"),
+		"a bound a float64 rounded and wrote back": pos("snapshot", "42", "123456789012345680"),
+		"a negative value above 2^53 in magnitude": pos("snapshot", "-9007199254740993", "null"),
+		"an integer literal beyond int64":          pos("snapshot", "100000000000000000000", "null"),
+		"polling from the maximum of the snapshot": pos("snapshot_polling", "1700000000123456789", "null"),
 	}
 	for name, position := range refused {
 		t.Run("refused: "+name, func(t *testing.T) {
@@ -143,7 +146,7 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 
 			_, err := ParsePosition([]byte(position))
 			is.True(errors.Is(err, ErrPositionPrecisionLost))
-			is.True(strings.HasPrefix(err.Error(), "parse position: ") || strings.Contains(err.Error(), "neo4j.source.position_precision_lost"))
+			is.True(strings.Contains(err.Error(), "neo4j.source.position_precision_lost"))
 			is.True(strings.Contains(err.Error(), "reset the position")) // the remedy
 			is.True(!strings.Contains(err.Error(), "9007199254740"))     // never the value
 		})
@@ -165,7 +168,10 @@ func TestParsePosition_Versioned(t *testing.T) {
 	t.Parallel()
 	is := is.New(t)
 
-	raw, err := (&Position{Mode: ModeSnapshot, LastProcessedValue: int64(9007199254740995), MaxElement: int64(9007199254740999)}).MarshalSDKPosition()
+	position := &Position{
+		Mode: ModeSnapshot, LastProcessedValue: int64(9007199254740995), MaxElement: int64(9007199254740999),
+	}
+	raw, err := position.MarshalSDKPosition()
 	is.NoErr(err)
 	is.True(strings.Contains(string(raw), `"version":1`))
 
