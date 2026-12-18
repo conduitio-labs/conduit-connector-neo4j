@@ -17,6 +17,7 @@ package iterator
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -33,9 +34,24 @@ const (
 	ModeSnapshotPolling PositionMode = "snapshot_polling"
 )
 
+// CurrentPositionVersion is the version MarshalSDKPosition writes. A position
+// without a version was written by v0.1.1 or earlier.
+const CurrentPositionVersion = 1
+
+// maxExactInteger is the largest magnitude below which every integer is a
+// float64 exactly (2^53).
+const maxExactInteger = 1 << 53
+
+// ErrPositionPrecisionLost is returned for a position written before positions
+// had a version whose integer ordering value is above 2^53 in magnitude.
+var ErrPositionPrecisionLost = errors.New("neo4j.source.position_precision_lost")
+
 // Position is an iterator position.
 type Position struct {
-	Mode PositionMode `json:"mode"`
+	// Version is the position format version. It is absent in a position
+	// written by v0.1.1 or earlier, which read integers back as float64.
+	Version int          `json:"version,omitempty"`
+	Mode    PositionMode `json:"mode"`
 	// LastProcessedValue is a value of the last processed element by the snapshot capture.
 	// This value is used if the mode is snapshot.
 	LastProcessedValue any `json:"lastProcessedValue"`
@@ -50,12 +66,18 @@ type Position struct {
 // integer above 2^53. A resumed snapshot then asks for the rows greater than a
 // different value than the one it stopped at: it skips rows when the rounded
 // value is above the last processed one, and repeats rows when it is below.
-// Neo4j integers are int64, and a position written by any earlier version holds
-// the exact digits (json.Marshal writes an int64 in full), so reading them back
-// exactly resumes every position correctly. A number with a fraction or an
-// exponent is still a float64, a string stays a string.
+// A number with a fraction or an exponent is still a float64, a string stays a
+// string.
+//
+// A position written by v0.1.1 or earlier has no version, and an integer above
+// 2^53 in it may already be rounded: the snapshot bound (maxElement) was read
+// into a float64 on every resume and written back into the following positions.
+// Such a position is refused with ErrPositionPrecisionLost. A version-less
+// position whose integers are all within 2^53 is exact and accepted; the
+// positions written from then on carry the version.
 func (p *Position) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		Version            int          `json:"version"`
 		Mode               PositionMode `json:"mode"`
 		LastProcessedValue any          `json:"lastProcessedValue"`
 		MaxElement         any          `json:"maxElement,omitempty"`
@@ -66,11 +88,50 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 		return err //nolint:wrapcheck // ParsePosition wraps it
 	}
 
+	if raw.Version > CurrentPositionVersion {
+		return fmt.Errorf("position version %d is newer than the %d this version reads: upgrade the connector",
+			raw.Version, CurrentPositionVersion)
+	}
+
+	// Invariant 2: a position whose integer cannot be proven exact is refused.
+	// Before positions had a version, a resumed snapshot read its numbers into a
+	// float64 and wrote them back into every following position, so an integer
+	// above 2^53 in a version-less position may already be a rounded one (and
+	// json.Marshal writes a float64 below 1e21 as a plain integer literal, so it
+	// cannot be told apart). Resuming from it would keep skipping or repeating rows.
+	// guard: neo4j-position-precision-lost tests=^TestParsePosition_|^TestSource_Open_refusesPositionWithLostPrecision$
+	if raw.Version == 0 {
+		for name, v := range map[string]any{"lastProcessedValue": raw.LastProcessedValue, "maxElement": raw.MaxElement} {
+			if n, ok := v.(json.Number); ok && integerAboveExactRange(n) {
+				return fmt.Errorf("%w: the saved position holds an integer %s above 2^53 that an earlier version "+
+					"may have rounded, so it cannot be resumed from. Fix: reset the position of the pipeline and "+
+					"take the snapshot again (rows that an earlier version skipped are delivered then)",
+					ErrPositionPrecisionLost, name)
+			}
+		}
+	}
+
+	p.Version = raw.Version
 	p.Mode = raw.Mode
 	p.LastProcessedValue = exactNumber(raw.LastProcessedValue)
 	p.MaxElement = exactNumber(raw.MaxElement)
 
 	return nil
+}
+
+// integerAboveExactRange reports whether n is an integer literal of magnitude
+// above 2^53, including one beyond int64.
+func integerAboveExactRange(n json.Number) bool {
+	if strings.ContainsAny(n.String(), ".eE") {
+		return false
+	}
+
+	i, err := strconv.ParseInt(n.String(), 10, 64)
+	if err != nil {
+		return true
+	}
+
+	return i > maxExactInteger || i < -maxExactInteger
 }
 
 // exactNumber turns a [json.Number] into an int64 if it is an integer literal
@@ -99,7 +160,10 @@ func exactNumber(v any) any {
 
 // MarshalSDKPosition marshals the underlying [position] into a [opencdc.Position] as JSON bytes.
 func (p *Position) MarshalSDKPosition() (opencdc.Position, error) {
-	positionBytes, err := json.Marshal(p)
+	versioned := *p
+	versioned.Version = CurrentPositionVersion
+
+	positionBytes, err := json.Marshal(&versioned)
 	if err != nil {
 		return nil, fmt.Errorf("marshal position: %w", err)
 	}

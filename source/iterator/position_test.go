@@ -15,9 +15,11 @@
 package iterator
 
 import (
+	"errors"
 	"math"
 	"math/rand"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/matryer/is"
@@ -54,14 +56,15 @@ func TestParsePosition_KeepsExactIntegers(t *testing.T) {
 	}
 }
 
-// TestParsePosition_PositionOfV011: positions written by v0.1.1, which the
-// current code must keep reading. v0.1.1 marshalled the value with encoding/json,
-// so an int64 is in the position with all its digits; they used to be read into a
-// float64.
+// TestParsePosition_PositionOfV011: positions as v0.1.1 wrote them have no version.
+// One whose integers are within 2^53 is exact and accepted. One with an integer
+// above 2^53 cannot be trusted: v0.1.1 read the snapshot bound into a float64 on
+// every resume and wrote it back, so the literal may be a rounded one, and it is
+// refused (an upgrade that kept reading it would keep skipping rows).
 func TestParsePosition_PositionOfV011(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	accepted := []struct {
 		name         string
 		position     string
 		wantMode     PositionMode
@@ -69,16 +72,16 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 		wantMaxValue any
 	}{
 		{
-			name:         "int64 above 2^53, as v0.1.1 wrote it",
-			position:     `{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":9007199254740999}`,
-			wantMode:     ModeSnapshot,
-			wantLast:     int64(9007199254740995),
-			wantMaxValue: int64(9007199254740999),
-		},
-		{
 			name:     "a small integer",
 			position: `{"mode":"snapshot","lastProcessedValue":42,"maxElement":100}`,
 			wantMode: ModeSnapshot, wantLast: int64(42), wantMaxValue: int64(100),
+		},
+		{
+			name:         "exactly 2^53 is exact",
+			position:     `{"mode":"snapshot","lastProcessedValue":9007199254740992,"maxElement":-9007199254740992}`,
+			wantMode:     ModeSnapshot,
+			wantLast:     int64(9007199254740992),
+			wantMaxValue: int64(-9007199254740992),
 		},
 		{
 			name:     "a float property",
@@ -100,14 +103,9 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 			position: `{"mode":"snapshot","lastProcessedValue":null}`,
 			wantMode: ModeSnapshot,
 		},
-		{
-			name:     "an integer beyond int64 stays a float",
-			position: `{"mode":"snapshot","lastProcessedValue":18446744073709551616}`,
-			wantMode: ModeSnapshot, wantLast: 18446744073709551616.0,
-		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range accepted {
+		t.Run("accepted: "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			is := is.New(t)
 
@@ -116,6 +114,38 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 			is.Equal(got.Mode, tc.wantMode)
 			is.Equal(got.LastProcessedValue, tc.wantLast)
 			is.Equal(got.MaxElement, tc.wantMaxValue)
+			is.Equal(got.Version, 0)
+
+			// Written again, it carries the version, and reads back the same.
+			raw, err := got.MarshalSDKPosition()
+			is.NoErr(err)
+			again, err := ParsePosition(raw)
+			is.NoErr(err)
+			is.Equal(again.Version, CurrentPositionVersion)
+			is.Equal(again.LastProcessedValue, tc.wantLast)
+			is.Equal(again.MaxElement, tc.wantMaxValue)
+		})
+	}
+
+	refused := map[string]string{
+		"the last value above 2^53":                `{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":100}`,
+		"the bound above 2^53":                     `{"mode":"snapshot","lastProcessedValue":42,"maxElement":9007199254740999}`,
+		"both above 2^53":                          `{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":9007199254740999}`,
+		"a bound a float64 rounded and wrote back": `{"mode":"snapshot","lastProcessedValue":42,"maxElement":123456789012345680}`,
+		"a negative value above 2^53 in magnitude": `{"mode":"snapshot","lastProcessedValue":-9007199254740993}`,
+		"an integer literal beyond int64":          `{"mode":"snapshot","lastProcessedValue":100000000000000000000}`,
+		"polling from the maximum of the snapshot": `{"mode":"snapshot_polling","lastProcessedValue":1700000000123456789}`,
+	}
+	for name, position := range refused {
+		t.Run("refused: "+name, func(t *testing.T) {
+			t.Parallel()
+			is := is.New(t)
+
+			_, err := ParsePosition([]byte(position))
+			is.True(errors.Is(err, ErrPositionPrecisionLost))
+			is.True(strings.HasPrefix(err.Error(), "parse position: ") || strings.Contains(err.Error(), "neo4j.source.position_precision_lost"))
+			is.True(strings.Contains(err.Error(), "reset the position")) // the remedy
+			is.True(!strings.Contains(err.Error(), "9007199254740"))     // never the value
 		})
 	}
 
@@ -126,4 +156,26 @@ func TestParsePosition_PositionOfV011(t *testing.T) {
 		_, err := ParsePosition([]byte(`{"mode":`))
 		is.True(err != nil)
 	})
+}
+
+// TestParsePosition_Versioned: a position written now carries the version, an
+// integer above 2^53 in it is exact and accepted, and a version from the future
+// is refused.
+func TestParsePosition_Versioned(t *testing.T) {
+	t.Parallel()
+	is := is.New(t)
+
+	raw, err := (&Position{Mode: ModeSnapshot, LastProcessedValue: int64(9007199254740995), MaxElement: int64(9007199254740999)}).MarshalSDKPosition()
+	is.NoErr(err)
+	is.True(strings.Contains(string(raw), `"version":1`))
+
+	got, err := ParsePosition(raw)
+	is.NoErr(err)
+	is.Equal(got.Version, CurrentPositionVersion)
+	is.Equal(got.LastProcessedValue, int64(9007199254740995))
+	is.Equal(got.MaxElement, int64(9007199254740999))
+
+	_, err = ParsePosition([]byte(`{"version":2,"mode":"snapshot","lastProcessedValue":1}`))
+	is.True(err != nil)
+	is.True(!errors.Is(err, ErrPositionPrecisionLost))
 }

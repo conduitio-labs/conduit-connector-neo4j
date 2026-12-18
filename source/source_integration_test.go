@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/brianvoe/gofakeit"
 	"github.com/conduitio-labs/conduit-connector-neo4j/config"
+	"github.com/conduitio-labs/conduit-connector-neo4j/source/iterator"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/matryer/is"
@@ -281,4 +283,42 @@ func TestSource_Read_resumeAboveTwoToThe53(t *testing.T) {
 	}
 
 	is.Equal(got, ids) // every row once, in order
+}
+
+// TestSource_Open_refusesPositionWithLostPrecision: a position written by v0.1.1
+// or earlier (no version) with an integer above 2^53 may hold a value that a
+// resume rounded and wrote back, so Open refuses it and names the remedy. A
+// version-less position within 2^53 is exact: it is accepted, and the positions
+// written from it carry the version.
+func TestSource_Open_refusesPositionWithLostPrecision(t *testing.T) {
+	is := is.New(t)
+
+	sourceConfig := prepareConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	createTestElement(ctx, t, 1, sourceConfig)
+	createTestElement(ctx, t, 2, sourceConfig)
+
+	for _, position := range []string{
+		`{"mode":"snapshot","lastProcessedValue":9007199254740995,"maxElement":2}`, // the last value above 2^53
+		`{"mode":"snapshot","lastProcessedValue":1,"maxElement":9007199254740999}`, // the bound above 2^53
+	} {
+		source := NewSource()
+		is.NoErr(source.Configure(ctx, sourceConfig))
+
+		err := source.Open(ctx, opencdc.Position(position))
+		is.True(errors.Is(err, iterator.ErrPositionPrecisionLost)) // each position in the table
+		is.True(strings.Contains(err.Error(), "reset the position"))
+		is.NoErr(source.Teardown(ctx))
+	}
+
+	// Within 2^53: accepted, resumed after the last processed row, and written again with the version.
+	source := NewSource()
+	is.NoErr(source.Configure(ctx, sourceConfig))
+	is.NoErr(source.Open(ctx, opencdc.Position(`{"mode":"snapshot","lastProcessedValue":1,"maxElement":2}`)))
+	record, err := source.Read(ctx)
+	is.NoErr(err)
+	is.True(strings.Contains(string(record.Position), `"version":1`))
+	is.NoErr(source.Teardown(ctx))
 }
