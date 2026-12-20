@@ -92,8 +92,11 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 		return err //nolint:wrapcheck // ParsePosition wraps it
 	}
 
-	if raw.Version > CurrentPositionVersion {
-		return fmt.Errorf("%w: the saved position has version %d, and this version of the connector reads up to %d. "+
+	// Invariant 2: a version this connector does not read is refused, a negative
+	// one included: it is not 0, so it would skip the precision check below.
+	// guard: neo4j-position-version tests=^TestParsePosition_Versioned$
+	if raw.Version < 0 || raw.Version > CurrentPositionVersion {
+		return fmt.Errorf("%w: the saved position has version %d, and this version of the connector reads versions 0 to %d. "+
 			"Fix: run the connector version that wrote the position, or upgrade to a version that reads it "+
 			"(a position cannot be moved back to an older format; resetting it takes the snapshot again)",
 			ErrPositionVersionUnsupported, raw.Version, CurrentPositionVersion)
