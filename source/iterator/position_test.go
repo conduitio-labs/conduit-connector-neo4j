@@ -186,6 +186,26 @@ func TestParsePosition_Versioned(t *testing.T) {
 	is.Equal(got.MaxElement, int64(9007199254740999))
 
 	_, err = ParsePosition([]byte(`{"version":2,"mode":"snapshot","lastProcessedValue":1}`))
-	is.True(err != nil)
+	is.True(errors.Is(err, ErrPositionVersionUnsupported)) // a stable code
 	is.True(!errors.Is(err, ErrPositionPrecisionLost))
+	is.True(strings.Contains(err.Error(), "neo4j.source.position_version_unsupported"))
+	is.True(strings.Contains(err.Error(), "Fix: ")) // and the remedy
+	is.True(strings.Contains(err.Error(), "version 2"))
+
+	// A negative version is not a version any release wrote: refused, and not
+	// read as an unversioned position (which would skip the precision check).
+	for _, position := range []string{
+		`{"version":-1,"mode":"snapshot","lastProcessedValue":9007199254740993}`,
+		`{"version":-1,"mode":"snapshot","lastProcessedValue":1}`,
+		`{"version":-9223372036854775808,"mode":"snapshot","lastProcessedValue":1}`,
+	} {
+		_, err = ParsePosition([]byte(position))
+		is.True(errors.Is(err, ErrPositionVersionUnsupported))
+		is.True(!errors.Is(err, ErrPositionPrecisionLost))
+		is.True(strings.Contains(err.Error(), "versions 0 to 1"))
+	}
+
+	// Version 0 is the unversioned position: it keeps its precision check.
+	_, err = ParsePosition([]byte(`{"version":0,"mode":"snapshot","lastProcessedValue":9007199254740993}`))
+	is.True(errors.Is(err, ErrPositionPrecisionLost))
 }

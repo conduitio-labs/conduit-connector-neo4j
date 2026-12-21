@@ -46,6 +46,10 @@ const maxExactInteger = 1 << 53
 // had a version whose integer ordering value is of 2^53 or more in magnitude.
 var ErrPositionPrecisionLost = errors.New("neo4j.source.position_precision_lost")
 
+// ErrPositionVersionUnsupported is returned for a position written by a newer
+// version of the connector than this one reads (for example after a rollback).
+var ErrPositionVersionUnsupported = errors.New("neo4j.source.position_version_unsupported")
+
 // Position is an iterator position.
 type Position struct {
 	// Version is the position format version. It is absent in a position
@@ -88,9 +92,14 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 		return err //nolint:wrapcheck // ParsePosition wraps it
 	}
 
-	if raw.Version > CurrentPositionVersion {
-		return fmt.Errorf("position version %d is newer than the %d this version reads: upgrade the connector",
-			raw.Version, CurrentPositionVersion)
+	// Invariant 2: a version this connector does not read is refused, a negative
+	// one included: it is not 0, so it would skip the precision check below.
+	// guard: neo4j-position-version tests=^TestParsePosition_Versioned$
+	if raw.Version < 0 || raw.Version > CurrentPositionVersion {
+		return fmt.Errorf("%w: the saved position has version %d, and this version of the connector reads versions 0 to %d. "+
+			"Fix: run the connector version that wrote the position, or upgrade to a version that reads it "+
+			"(a position cannot be moved back to an older format; resetting it takes the snapshot again)",
+			ErrPositionVersionUnsupported, raw.Version, CurrentPositionVersion)
 	}
 
 	// Invariant 2: a position whose integer cannot be proven exact is refused.
